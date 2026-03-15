@@ -67,10 +67,18 @@ function Invoke-Analyze {
 
 function Invoke-Test {
     Write-Host "`n=== Pester Tests ===" -ForegroundColor Cyan
+    $testResultsDir = Join-Path $PSScriptRoot 'build' 'TestResults'
+    if (-not (Test-Path $testResultsDir)) {
+        New-Item -Path $testResultsDir -ItemType Directory -Force | Out-Null
+    }
+
     $config = New-PesterConfiguration
     $config.Run.Path = Join-Path $PSScriptRoot 'Tests'
     $config.Output.Verbosity = 'Detailed'
     $config.Run.Exit = $true
+    $config.TestResult.Enabled = $true
+    $config.TestResult.OutputPath = Join-Path $testResultsDir 'TestResults.xml'
+    $config.TestResult.OutputFormat = 'NUnitXml'
 
     Invoke-Pester -Configuration $config
 }
