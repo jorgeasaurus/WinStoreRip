@@ -74,6 +74,62 @@ Describe 'ConvertFrom-StoreHtml' {
         }
     }
 
+    Context 'Parses rows with an extra closing td after the file-name cell' {
+        BeforeAll {
+            $html = @'
+<table class="tftable">
+<thead><tr><th>Name</th><th>Expire</th><th>SHA1</th><th>Size</th></tr></thead>
+<tr><td><a href="https://example.com/pkg1.msix" rel="noreferrer">Package1_x64.msix</a></td></td><td align="center">2026-12-31</td><td>ABCDEF1234567890ABCDEF1234567890ABCDEF12</td><td>10.5 MB</td></tr>
+<tr><td><a href="https://example.com/pkg1.msix.BlockMap" rel="noreferrer">Package1_x64.msix.BlockMap</a></td></td><td align="center">2026-12-31</td><td>1234567890ABCDEF1234567890ABCDEF12345678</td><td>12.1 KB</td></tr>
+</table>
+'@
+            $result = ConvertFrom-StoreHtml -Html $html -Channel 'Retail'
+        }
+
+        It 'Should return two objects' {
+            $result | Should -HaveCount 2
+        }
+
+        It 'Should parse Name correctly' {
+            $result[0].Name | Should -Be 'Package1_x64.msix'
+            $result[1].Name | Should -Be 'Package1_x64.msix.BlockMap'
+        }
+
+        It 'Should parse URL correctly' {
+            $result[0].URL | Should -Be 'https://example.com/pkg1.msix'
+        }
+
+        It 'Should parse ExpireTime correctly' {
+            $result[0].ExpireTime | Should -Be '2026-12-31'
+        }
+
+        It 'Should parse SHA1 correctly' {
+            $result[0].SHA1 | Should -Be 'ABCDEF1234567890ABCDEF1234567890ABCDEF12'
+        }
+
+        It 'Should parse Size correctly' {
+            $result[0].Size | Should -Be '10.5 MB'
+        }
+    }
+
+    Context 'Parses a mix of standard and extra-td rows' {
+        BeforeAll {
+            $html = @'
+<table>
+<tr><td><a href="https://example.com/standard.appx">StandardPkg.appx</a></td><td>2026-12-31</td><td>AAA111</td><td>5 MB</td></tr>
+<tr><td><a href="https://example.com/extra.msix">ExtraTdPkg.msix</a></td></td><td align="center">2026-12-31</td><td>BBB222</td><td>8 MB</td></tr>
+</table>
+'@
+            $result = ConvertFrom-StoreHtml -Html $html -Channel 'Retail'
+        }
+
+        It 'Should return both rows' {
+            $result | Should -HaveCount 2
+            $result[0].Name | Should -Be 'StandardPkg.appx'
+            $result[1].Name | Should -Be 'ExtraTdPkg.msix'
+        }
+    }
+
     Context 'Handles empty/invalid HTML' {
         It 'Should return nothing for HTML with no table rows' {
             $result = ConvertFrom-StoreHtml -Html '<html><body>No data</body></html>' -Channel 'RP' -WarningAction SilentlyContinue
