@@ -29,7 +29,7 @@ function ConvertFrom-StoreHtml {
         }
 
         # Pattern for a data row. Header rows won't have an <a> with href.
-        $cellPattern = '(?is)<td[^>]*>\s*<a\s+href="(?<url>[^"]+)"[^>]*>(?<name>[^<]+)</a>\s*</td>' +
+        $cellPattern = '(?is)<td[^>]*>\s*<a\s+href="(?<url>[^"]+)"[^>]*>(?<name>[^<]+)</a>(?:\s*</td>)+' +
         '\s*<td[^>]*>(?<expire>[^<]*)</td>' +
         '\s*<td[^>]*>(?<sha1>[^<]*)</td>' +
         '\s*<td[^>]*>(?<size>[^<]*)</td>'
