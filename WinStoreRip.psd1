@@ -1,6 +1,6 @@
 @{
     RootModule        = 'WinStoreRip.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.1.1'
     GUID              = 'f7a3c8e1-4b2d-4f6a-9e8c-1d3b5a7f9e2c'
     Author            = 'Jorge Aguilar'
     CompanyName       = 'Unknown'
