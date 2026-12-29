@@ -11,3 +11,7 @@ foreach ($file in @($Private + $Public)) {
         Write-Error "Failed to import $($file.FullName): $_"
     }
 }
+
+if ($Public.Count -gt 0) {
+    Export-ModuleMember -Function $Public.BaseName
+}

@@ -23,7 +23,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $moduleName = 'WinStoreRip'
-$buildDir = Join-Path $PSScriptRoot 'build' $moduleName
+$buildRoot = Join-Path -Path $PSScriptRoot -ChildPath 'build'
+$buildDir = Join-Path -Path $buildRoot -ChildPath $moduleName
 $sourceFiles = @(
     'WinStoreRip.psd1'
     'WinStoreRip.psm1'
@@ -55,7 +56,7 @@ function Install-BuildDependency {
 
 function Invoke-Analyze {
     Write-Host "`n=== PSScriptAnalyzer ===" -ForegroundColor Cyan
-    $results = Invoke-ScriptAnalyzer -Path $PSScriptRoot -Recurse -Settings (Join-Path $PSScriptRoot 'PSScriptAnalyzerSettings.psd1')
+    $results = Invoke-ScriptAnalyzer -Path $PSScriptRoot -Recurse -Settings (Join-Path -Path $PSScriptRoot -ChildPath 'PSScriptAnalyzerSettings.psd1')
 
     if ($results) {
         $results | Format-Table -AutoSize
@@ -67,17 +68,17 @@ function Invoke-Analyze {
 
 function Invoke-Test {
     Write-Host "`n=== Pester Tests ===" -ForegroundColor Cyan
-    $testResultsDir = Join-Path $PSScriptRoot 'build' 'TestResults'
+    $testResultsDir = Join-Path -Path $buildRoot -ChildPath 'TestResults'
     if (-not (Test-Path $testResultsDir)) {
         New-Item -Path $testResultsDir -ItemType Directory -Force | Out-Null
     }
 
     $config = New-PesterConfiguration
-    $config.Run.Path = Join-Path $PSScriptRoot 'Tests'
+    $config.Run.Path = Join-Path -Path $PSScriptRoot -ChildPath 'Tests'
     $config.Output.Verbosity = 'Detailed'
     $config.Run.Exit = $true
     $config.TestResult.Enabled = $true
-    $config.TestResult.OutputPath = Join-Path $testResultsDir 'TestResults.xml'
+    $config.TestResult.OutputPath = Join-Path -Path $testResultsDir -ChildPath 'TestResults.xml'
     $config.TestResult.OutputFormat = 'NUnitXml'
 
     Invoke-Pester -Configuration $config
@@ -92,9 +93,9 @@ function Invoke-Build {
     New-Item -Path $buildDir -ItemType Directory -Force | Out-Null
 
     foreach ($item in $sourceFiles) {
-        $source = Join-Path $PSScriptRoot $item
+        $source = Join-Path -Path $PSScriptRoot -ChildPath $item
         if (Test-Path $source) {
-            $dest = Join-Path $buildDir $item
+            $dest = Join-Path -Path $buildDir -ChildPath $item
             if ((Get-Item $source).PSIsContainer) {
                 Copy-Item -Path $source -Destination $dest -Recurse -Force
             } else {
@@ -104,16 +105,29 @@ function Invoke-Build {
     }
 
     Write-Host "  Module staged to: $buildDir" -ForegroundColor Green
-    Test-ModuleManifest -Path (Join-Path $buildDir "$moduleName.psd1") | Format-List Name, Version, Description
+    Test-ModuleManifest -Path (Join-Path -Path $buildDir -ChildPath "$moduleName.psd1") | Format-List Name, Version, Description
 }
 
 function Invoke-Clean {
     Write-Host "`n=== Clean ===" -ForegroundColor Cyan
-    $buildRoot = Join-Path $PSScriptRoot 'build'
-    if (Test-Path $buildRoot) {
-        Remove-Item $buildRoot -Recurse -Force
-        Write-Host "  Removed $buildRoot" -ForegroundColor Green
-    } else {
+    $targets = @(
+        $buildDir
+        (Join-Path -Path $buildRoot -ChildPath 'TestResults')
+    )
+    $zipFiles = @(Get-ChildItem -Path $buildRoot -Filter '*.zip' -File -ErrorAction SilentlyContinue)
+    foreach ($zip in $zipFiles) {
+        $targets += $zip.FullName
+    }
+
+    $cleaned = $false
+    foreach ($target in $targets) {
+        if (Test-Path -LiteralPath $target) {
+            Remove-Item -LiteralPath $target -Recurse -Force
+            Write-Host "  Removed $target" -ForegroundColor Green
+            $cleaned = $true
+        }
+    }
+    if (-not $cleaned) {
         Write-Host "  Nothing to clean." -ForegroundColor DarkGray
     }
 }

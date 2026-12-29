@@ -47,28 +47,43 @@ function Invoke-StoreAPI {
         ErrorAction     = 'Stop'
     }
 
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        try {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        } catch {
+            Write-Verbose "Unable to enable TLS 1.2: $_"
+        }
+    }
+
     try {
         Write-Verbose "POST $apiUrl | type=$Type url=$Data ring=$Channel"
         $response = Invoke-WebRequest @requestParams
     } catch [System.Net.WebException] {
         $status = $null
-        if ($_.Exception.Response) {
+        if ($_.Exception.Response -and $null -ne $_.Exception.Response.StatusCode) {
             $status = [int]$_.Exception.Response.StatusCode
         }
         $msg = "Network error calling store API"
         if ($status) { $msg += " (HTTP $status)" }
         $msg += ": $($_.Exception.Message)"
         throw [System.InvalidOperationException]::new($msg, $_.Exception)
-    } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
-        $status = [int]$_.Exception.Response.StatusCode
-        throw [System.InvalidOperationException]::new(
-            "Store API returned HTTP ${status}: $($_.Exception.Message)",
-            $_.Exception
-        )
     } catch {
+        $ex = $_.Exception
+        $status = $null
+        if ($ex.PSObject.Properties['Response'] -and $null -ne $ex.Response -and $null -ne $ex.Response.StatusCode) {
+            $status = [int]$ex.Response.StatusCode
+        } elseif ($ex.PSObject.Properties['StatusCode'] -and $null -ne $ex.StatusCode) {
+            $status = [int]$ex.StatusCode
+        }
+        if ($status) {
+            throw [System.InvalidOperationException]::new(
+                "Store API returned HTTP ${status}: $($ex.Message)",
+                $ex
+            )
+        }
         throw [System.InvalidOperationException]::new(
-            "Unexpected error calling store API: $($_.Exception.Message)",
-            $_.Exception
+            "Unexpected error calling store API: $($ex.Message)",
+            $ex
         )
     }
 
