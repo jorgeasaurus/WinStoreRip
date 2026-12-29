@@ -66,8 +66,8 @@ function Get-SafeFileName {
         return $null
     }
 
-    # Reject reserved Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
-    if ($sanitized -match '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') {
+    # Reject reserved Windows device names (CON, CONIN$, CONOUT$, PRN, AUX, NUL, COM0-9/¹²³, LPT0-9/¹²³).
+    if ($sanitized -match '^(?i)(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00B9\u00B2\u00B3])\s*(\.|$)') {
         return $null
     }
 

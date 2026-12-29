@@ -226,6 +226,10 @@ Describe 'Get-SafeFileName' {
         Get-SafeFileName -Name 'subdir/' | Should -BeNullOrEmpty
         Get-SafeFileName -Name '   ' | Should -BeNullOrEmpty
         Get-SafeFileName -Name 'CON.appx' | Should -BeNullOrEmpty
+        Get-SafeFileName -Name 'CONIN$.appx' | Should -BeNullOrEmpty
+        Get-SafeFileName -Name 'CONOUT$' | Should -BeNullOrEmpty
+        Get-SafeFileName -Name "COM$([char]0x00B9).appx" | Should -BeNullOrEmpty
+        Get-SafeFileName -Name "LPT$([char]0x00B2)" | Should -BeNullOrEmpty
     }
 }
 
@@ -460,6 +464,64 @@ Describe 'Save-StoreApp' {
                 Should -Invoke Invoke-WebRequest -Times 2
                 (Get-Content -LiteralPath (Join-Path -Path $Dest -ChildPath 'Zero.appx') -Raw) | Should -Be 'fresh good payload'
                 (Get-Content -LiteralPath (Join-Path -Path $Dest -ChildPath 'Corrupt.appx') -Raw) | Should -Be 'fresh good payload'
+            }
+        }
+
+        It 'Should preserve SHA1 mismatch message under -ErrorAction Stop without rewriting it as download failure' {
+            $dest = Join-Path -Path $script:OutDir -ChildPath 'sha1-stop'
+            InModuleScope WinStoreRip -Parameters @{ Dest = $dest } {
+                param($Dest)
+                Mock Invoke-WebRequest {
+                    Set-Content -LiteralPath $OutFile -Value 'bad bytes' -NoNewline -Encoding Ascii
+                }
+
+                $pkg = [PSCustomObject]@{
+                    Name = 'App.msix'
+                    URL  = 'https://example.com/App.msix'
+                    SHA1 = '0000000000000000000000000000000000000000'
+                    Size = '9 Bytes'
+                }
+
+                { $pkg | Save-StoreApp -Path $Dest -ErrorAction Stop } |
+                    Should -Throw -ExpectedMessage '*SHA1 mismatch*'
+                @(Get-ChildItem -LiteralPath $Dest -Filter '*.tmp' -Force -ErrorAction SilentlyContinue) | Should -HaveCount 0
+            }
+        }
+
+        It 'Should report existing-file hash errors without aborting remaining queued packages' {
+            New-Item -Path $script:OutDir -ItemType Directory -Force | Out-Null
+            $lockedFile = Join-Path -Path $script:OutDir -ChildPath 'Locked.appx'
+            Set-Content -LiteralPath $lockedFile -Value 'locked' -NoNewline -Encoding Ascii
+
+            InModuleScope WinStoreRip -Parameters @{ Dest = $script:OutDir } {
+                param($Dest)
+                Mock Get-FileHash {
+                    throw [System.IO.IOException]::new('File is locked')
+                } -ParameterFilter { $LiteralPath -like '*Locked.appx' }
+                Mock Invoke-WebRequest {
+                    Set-Content -LiteralPath $OutFile -Value 'second package' -NoNewline -Encoding Ascii
+                }
+
+                $pkgs = @(
+                    [PSCustomObject]@{
+                        Name = 'Locked.appx'
+                        URL  = 'https://example.com/Locked.appx'
+                        SHA1 = '1111111111111111111111111111111111111111'
+                        Size = '6 Bytes'
+                    }
+                    [PSCustomObject]@{
+                        Name = 'Next.appx'
+                        URL  = 'https://example.com/Next.appx'
+                        SHA1 = ''
+                        Size = '14 Bytes'
+                    }
+                )
+
+                $err = $null
+                $results = @(Save-StoreApp -InputObject $pkgs -Path $Dest -ErrorVariable err -ErrorAction SilentlyContinue)
+                @($err | Where-Object { $_.Exception.Message -match 'Failed to hash existing file Locked\.appx' }) | Should -HaveCount 1
+                $results | Should -HaveCount 1
+                $results[0].Name | Should -Be 'Next.appx'
             }
         }
     }

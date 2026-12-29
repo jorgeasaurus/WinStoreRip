@@ -104,7 +104,13 @@ function Save-StoreApp {
             if (Test-Path -LiteralPath $fullOutFile -PathType Leaf) {
                 $existing = Get-Item -LiteralPath $fullOutFile
                 if ($null -ne $expectedSha1) {
-                    $existingHash = (Get-FileHash -LiteralPath $fullOutFile -Algorithm SHA1).Hash.ToUpperInvariant()
+                    $existingHash = $null
+                    try {
+                        $existingHash = (Get-FileHash -LiteralPath $fullOutFile -Algorithm SHA1 -ErrorAction Stop).Hash.ToUpperInvariant()
+                    } catch {
+                        Write-Error "Failed to hash existing file ${fileName}: $_"
+                        continue
+                    }
                     if ($existingHash -eq $expectedSha1) {
                         Write-Verbose "Skipping (exists, SHA1 matches): $fileName"
                         Write-Output $existing
@@ -136,6 +142,8 @@ function Save-StoreApp {
             Write-Verbose "Downloading: $fileName -> $fullOutFile"
 
             $verified = $false
+            $downloadError = $null
+            $sha1Error = $null
             try {
                 $dlParams = @{
                     Uri             = $pkg.URL
@@ -147,23 +155,33 @@ function Save-StoreApp {
 
                 if ($null -ne $expectedSha1) {
                     Write-Verbose "Validating SHA1 for $fileName..."
-                    $actualHash = (Get-FileHash -LiteralPath $tempFile -Algorithm SHA1).Hash.ToUpperInvariant()
+                    $actualHash = (Get-FileHash -LiteralPath $tempFile -Algorithm SHA1 -ErrorAction Stop).Hash.ToUpperInvariant()
                     if ($actualHash -ne $expectedSha1) {
-                        Write-Error "SHA1 mismatch for ${fileName}: expected $expectedSha1, got $actualHash"
-                        continue
+                        $sha1Error = "SHA1 mismatch for ${fileName}: expected $expectedSha1, got $actualHash"
+                    } else {
+                        Write-Verbose "SHA1 validated: $actualHash"
                     }
-                    Write-Verbose "SHA1 validated: $actualHash"
                 }
 
-                Move-Item -LiteralPath $tempFile -Destination $fullOutFile -Force -ErrorAction Stop
-                $verified = $true
+                if ($null -eq $sha1Error) {
+                    Move-Item -LiteralPath $tempFile -Destination $fullOutFile -Force -ErrorAction Stop
+                    $verified = $true
+                }
             } catch {
-                Write-Error "Failed to download ${fileName}: $_"
-                continue
+                $downloadError = "Failed to download ${fileName}: $_"
             } finally {
                 if (-not $verified -and (Test-Path -LiteralPath $tempFile -PathType Leaf)) {
                     Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
                 }
+            }
+
+            if ($null -ne $sha1Error) {
+                Write-Error $sha1Error
+                continue
+            }
+            if ($null -ne $downloadError) {
+                Write-Error $downloadError
+                continue
             }
 
             Write-Output (Get-Item -LiteralPath $fullOutFile)
