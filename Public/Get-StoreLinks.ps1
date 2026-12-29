@@ -8,7 +8,7 @@ function Get-StoreLinks {
         or CategoryID across one or all release channels.
 
         When -Channel is 'All', each channel (Retail, RP, WIS, WIF) is queried and
-        results are deduplicated by URL.
+        results are deduplicated by SHA1 hash (falling back to filename).
     .PARAMETER Type
         The query type. One of: URL, ProductId, PackageFamilyName, CategoryID.
         Defaults to ProductId.
@@ -51,15 +51,21 @@ function Get-StoreLinks {
         @($Channel)
     }
 
-    $seenUrls = @{}
+    $seenKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $results = [System.Collections.Generic.List[PSCustomObject]]::new()
+    $failedChannels = 0
 
     foreach ($ch in $channels) {
         Write-Verbose "Querying channel: $ch"
         try {
             $html = Invoke-StoreAPI -Type $Type -Data $Data -Channel $ch
         } catch {
-            Write-Warning "Failed to query channel ${ch}: $_"
+            $failedChannels++
+            if ($channels.Count -eq 1) {
+                Write-Error "Failed to query channel ${ch}: $_"
+            } else {
+                Write-Warning "Failed to query channel ${ch}: $_"
+            }
             continue
         }
 
@@ -67,13 +73,22 @@ function Get-StoreLinks {
         if (-not $packages) { continue }
 
         foreach ($pkg in $packages) {
-            if (-not $seenUrls.ContainsKey($pkg.URL)) {
-                $seenUrls[$pkg.URL] = $true
+            $dedupKey = if ($pkg.PSObject.Properties['SHA1'] -and -not [string]::IsNullOrWhiteSpace([string]$pkg.SHA1)) {
+                "sha1:$(([string]$pkg.SHA1).Trim())"
+            } else {
+                "name:$(([string]$pkg.Name).Trim())"
+            }
+
+            if ($seenKeys.Add($dedupKey)) {
                 $results.Add($pkg)
             } else {
                 Write-Verbose "Skipping duplicate: $($pkg.Name) (already seen from another channel)"
             }
         }
+    }
+
+    if ($channels.Count -gt 1 -and $failedChannels -eq $channels.Count) {
+        Write-Error "Failed to query all channels for $Type '$Data'."
     }
 
     Write-Verbose "Returning $($results.Count) unique package(s)."

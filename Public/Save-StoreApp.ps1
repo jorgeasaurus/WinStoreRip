@@ -4,14 +4,15 @@ function Save-StoreApp {
         Downloads Windows Store packages to disk.
     .DESCRIPTION
         Accepts package metadata from Get-StoreLinks (via pipeline or parameter) and
-        downloads each file. Validates SHA1 after download and skips files that already
-        exist with matching name and size.
+        downloads each file atomically via a temporary file. Validates SHA1 after
+        download (deleting unverified files on mismatch) and skips files that already
+        exist with matching SHA1.
 
         Supports -WhatIf and -Confirm via ShouldProcess.
     .PARAMETER InputObject
         One or more package objects from Get-StoreLinks. Accepts pipeline input.
     .PARAMETER Path
-        The output directory. Defaults to the current directory. Created if it does not exist.
+        The output directory. Defaults to the current directory. Created when downloading if it does not exist.
     .PARAMETER Filter
         A wildcard pattern to filter which packages to download by filename.
         For example, '*.appx', '*.msixbundle', '*x64*'.
@@ -31,7 +32,7 @@ function Save-StoreApp {
     [OutputType([System.IO.FileInfo])]
     param(
         [Parameter(Mandatory, ValueFromPipeline)]
-        [PSCustomObject]$InputObject,
+        [PSCustomObject[]]$InputObject,
 
         [Parameter()]
         [string]$Path = '.',
@@ -42,20 +43,23 @@ function Save-StoreApp {
 
     begin {
         $resolvedPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($Path)
-        if (-not (Test-Path -LiteralPath $resolvedPath -PathType Container)) {
-            Write-Verbose "Creating output directory: $resolvedPath"
-            $null = New-Item -Path $resolvedPath -ItemType Directory -Force -ErrorAction Stop
+        $baseDir = [System.IO.Path]::GetFullPath($resolvedPath)
+        if (-not $baseDir.EndsWith([System.IO.Path]::DirectorySeparatorChar.ToString())) {
+            $baseDir += [System.IO.Path]::DirectorySeparatorChar
         }
 
         $queue = [System.Collections.Generic.List[PSCustomObject]]::new()
     }
 
     process {
-        if ($Filter -and ($InputObject.Name -notlike $Filter)) {
-            Write-Verbose "Skipping (filter mismatch): $($InputObject.Name)"
-            return
+        foreach ($item in $InputObject) {
+            if ($null -eq $item) { continue }
+            if ($Filter -and ($item.Name -notlike $Filter)) {
+                Write-Verbose "Skipping (filter mismatch): $($item.Name)"
+                continue
+            }
+            $queue.Add($item)
         }
-        $queue.Add($InputObject)
     }
 
     end {
@@ -67,91 +71,122 @@ function Save-StoreApp {
 
         for ($i = 0; $i -lt $total; $i++) {
             $pkg = $queue[$i]
-            $fileName = $pkg.Name
+            $fileName = Get-SafeFileName -Name ([string]$pkg.Name)
+            if ([string]::IsNullOrWhiteSpace($fileName)) {
+                Write-Error "Invalid or unsafe package filename: '$($pkg.Name)'"
+                continue
+            }
+
+            if ($fileName -ne $pkg.Name) {
+                Write-Warning "Sanitized unsafe package filename '$($pkg.Name)' to '$fileName'."
+            }
+
             $outFile = Join-Path -Path $resolvedPath -ChildPath $fileName
+            $fullOutFile = [System.IO.Path]::GetFullPath($outFile)
+            if (-not $fullOutFile.StartsWith($baseDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Write-Error "Refusing to write package '$($pkg.Name)' outside destination directory '$resolvedPath'."
+                continue
+            }
 
             Write-Progress -Activity 'Downloading Store packages' `
                 -Status "$fileName ($($i + 1) of $total)" `
                 -PercentComplete ([math]::Floor(($i / $total) * 100))
 
-            # Skip if file already exists with matching size.
-            if (Test-Path -LiteralPath $outFile -PathType Leaf) {
-                $existing = Get-Item -LiteralPath $outFile
-                $expectedBytes = Convert-SizeToBytes -SizeString $pkg.Size
-
-                if ($null -ne $expectedBytes -and $existing.Length -eq $expectedBytes) {
-                    Write-Verbose "Skipping (exists, size matches): $fileName"
-                    Write-Output $existing
-                    continue
-                } elseif ($null -eq $expectedBytes) {
-                    Write-Verbose "Skipping (exists, size not parseable): $fileName"
-                    Write-Output $existing
-                    continue
+            $expectedSha1 = $null
+            if ($pkg.PSObject.Properties['SHA1'] -and -not [string]::IsNullOrWhiteSpace([string]$pkg.SHA1)) {
+                $trimmedSha1 = ([string]$pkg.SHA1).Trim()
+                if ($trimmedSha1 -match '^[0-9a-fA-F]{40}$') {
+                    $expectedSha1 = $trimmedSha1.ToUpperInvariant()
                 }
-                Write-Verbose "File exists but size mismatch (expected ~$expectedBytes, got $($existing.Length)). Re-downloading."
+            }
+
+            # Skip if file already exists and passes integrity verification.
+            if (Test-Path -LiteralPath $fullOutFile -PathType Leaf) {
+                $existing = Get-Item -LiteralPath $fullOutFile
+                if ($null -ne $expectedSha1) {
+                    $existingHash = $null
+                    try {
+                        $existingHash = (Get-FileHash -LiteralPath $fullOutFile -Algorithm SHA1 -ErrorAction Stop).Hash.ToUpperInvariant()
+                    } catch {
+                        Write-Error "Failed to hash existing file ${fileName}: $_"
+                        continue
+                    }
+                    if ($existingHash -eq $expectedSha1) {
+                        Write-Verbose "Skipping (exists, SHA1 matches): $fileName"
+                        Write-Output $existing
+                        continue
+                    }
+                    Write-Verbose "File exists but SHA1 mismatch (expected $expectedSha1, got $existingHash). Re-downloading."
+                } else {
+                    $sizeStr = if ($pkg.PSObject.Properties['Size']) { [string]$pkg.Size } else { '' }
+                    $expectedBytes = Convert-SizeToBytes -SizeString $sizeStr
+                    if ($existing.Length -gt 0 -and $null -ne $expectedBytes -and $existing.Length -eq $expectedBytes) {
+                        Write-Verbose "Skipping (exists, size matches): $fileName"
+                        Write-Output $existing
+                        continue
+                    }
+                    Write-Verbose "File exists without matching SHA1 or verified size (length $($existing.Length)). Re-downloading."
+                }
             }
 
             if (-not $PSCmdlet.ShouldProcess($fileName, 'Download')) {
                 continue
             }
 
-            Write-Verbose "Downloading: $fileName -> $outFile"
+            if (-not (Test-Path -LiteralPath $resolvedPath -PathType Container)) {
+                Write-Verbose "Creating output directory: $resolvedPath"
+                $null = New-Item -Path $resolvedPath -ItemType Directory -Force -ErrorAction Stop
+            }
+
+            $tempFile = Join-Path -Path $resolvedPath -ChildPath (".{0}.{1}.tmp" -f $fileName, [System.Guid]::NewGuid().ToString('N'))
+            Write-Verbose "Downloading: $fileName -> $fullOutFile"
+
+            $verified = $false
+            $downloadError = $null
+            $sha1Error = $null
             try {
                 $dlParams = @{
                     Uri             = $pkg.URL
-                    OutFile         = $outFile
+                    OutFile         = $tempFile
                     UseBasicParsing = $true
                     ErrorAction     = 'Stop'
                 }
                 Invoke-WebRequest @dlParams
-            } catch {
-                Write-Error "Failed to download ${fileName}: $_"
-                continue
-            }
 
-            # SHA1 validation.
-            if ($pkg.SHA1 -and $pkg.SHA1.Trim().Length -eq 40) {
-                Write-Verbose "Validating SHA1 for $fileName..."
-                $actualHash = (Get-FileHash -LiteralPath $outFile -Algorithm SHA1).Hash
-                if ($actualHash -ne $pkg.SHA1.ToUpper()) {
-                    Write-Warning "SHA1 mismatch for ${fileName}: expected $($pkg.SHA1), got $actualHash"
-                } else {
-                    Write-Verbose "SHA1 validated: $actualHash"
+                if ($null -ne $expectedSha1) {
+                    Write-Verbose "Validating SHA1 for $fileName..."
+                    $actualHash = (Get-FileHash -LiteralPath $tempFile -Algorithm SHA1 -ErrorAction Stop).Hash.ToUpperInvariant()
+                    if ($actualHash -ne $expectedSha1) {
+                        $sha1Error = "SHA1 mismatch for ${fileName}: expected $expectedSha1, got $actualHash"
+                    } else {
+                        Write-Verbose "SHA1 validated: $actualHash"
+                    }
+                }
+
+                if ($null -eq $sha1Error) {
+                    Move-Item -LiteralPath $tempFile -Destination $fullOutFile -Force -ErrorAction Stop
+                    $verified = $true
+                }
+            } catch {
+                $downloadError = "Failed to download ${fileName}: $_"
+            } finally {
+                if (-not $verified -and (Test-Path -LiteralPath $tempFile -PathType Leaf)) {
+                    Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
                 }
             }
 
-            Write-Output (Get-Item -LiteralPath $outFile)
+            if ($null -ne $sha1Error) {
+                Write-Error $sha1Error
+                continue
+            }
+            if ($null -ne $downloadError) {
+                Write-Error $downloadError
+                continue
+            }
+
+            Write-Output (Get-Item -LiteralPath $fullOutFile)
         }
 
         Write-Progress -Activity 'Downloading Store packages' -Completed
     }
-}
-
-function Convert-SizeToBytes {
-    <#
-    .SYNOPSIS
-        Converts a human-readable size string to bytes.
-    #>
-    [CmdletBinding()]
-    [OutputType([long])]
-    param(
-        [Parameter()]
-        [string]$SizeString
-    )
-
-    if ([string]::IsNullOrWhiteSpace($SizeString)) { return $null }
-
-    if ($SizeString -match '^([\d,.]+)\s*(Bytes?|KB|MB|GB|TB)?$') {
-        $num = [double]($Matches[1] -replace ',', '')
-        $unit = if ($Matches[2]) { $Matches[2] } else { 'Bytes' }
-        switch -Wildcard ($unit) {
-            'Byte*' { return [long]$num }
-            'KB' { return [long]($num * 1KB) }
-            'MB' { return [long]($num * 1MB) }
-            'GB' { return [long]($num * 1GB) }
-            'TB' { return [long]($num * 1TB) }
-        }
-    }
-
-    return $null
 }
